@@ -1,0 +1,180 @@
+---
+title: "Normalization_Annotation"
+author: "Akiko Kumagai"
+date: '2022-05-22'
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(dabestr)
+library(here)
+
+# Choose directory from session menu
+here::i_am("Analysis_051622.Rmd")
+
+here()
+```
+
+## Make a folder named "Analysis" in the same folder the folder containing quantified data (*Results.csv). This is all the quantified data without quality control.
+
+```{r}
+## Loading data of the results from Fiji Quantification of confocal microscope data.
+## First, make directories for each group of images.
+directory <- here("data") 
+
+dataNames <- list.files(here("data"), pattern = ".csv") # make list of names for each file.
+setwd(directory)
+
+dat_list <- lapply(dataNames, read_csv) # read the csv files as a list.
+
+length(dataNames)
+list(dataNames)
+
+names(dat_list) = c(dataNames) # Put names for each item in the list.
+
+all_data = dplyr::bind_rows(dat_list, .id = "Image") # combine the data.
+
+all_data <- all_data %>% separate(Label, c("Label", "ROI"), ":") %>%
+    separate(Image, c("Image"), "_Results.csv")
+
+#all_data$Label <-  str_split_fixed(all_data$Label, ":", 2) # Splitting the Label column.
+#all_data$Label[,1] <- str_extract(all_data$Label[,1],"C=[012]") # Extracting the channels.
+
+all_data$Label[all_data$Label == "SUM - C=2.tif"] <- "C2"
+all_data$Label[all_data$Label == "SUM - C=1.tif"] <- "C1"
+all_data$Label[all_data$Label == "SUM - C=0.tif"] <- "C0"
+
+all_data <- all_data %>% 
+    select(Image, ROI, Label, Area, IntDen)
+
+all_data_wide <- all_data %>% pivot_wider(names_from = Label, values_from = IntDen) %>%
+    filter(Area > 50)# Make wide data.
+
+all_data_wide <- all_data_wide %>% separate(Image, c("Experiments", "Image"), "-")
+all_data_wide$Image[is.na(all_data_wide$Image)] <- "01"
+
+data <- all_data_wide %>% group_by(Experiments) 
+
+write_csv(data, file.path(directory,"../Analysis/Results.csv"))
+
+```
+
+
+```{r }
+## Analyze the data.
+## C0: EdU, C1: HA, C2: DAPI
+
+df<- read_csv(here("Analysis", "Results.csv")) 
+
+df <- df %>% mutate(Experiments = fct_relevel(Experiments, "sample_1", "sample_2", 
+                                              "sample_3","sample_4",
+                                             "sample_5","sample_6","sample_7","sample_8",
+                                              "sample_9","sample_10","sample_11",
+                                             "sample_12")) 
+df_tally <- df %>% group_by(Experiments) %>% summarize(n=n())
+df_tally
+ 
+# Remove outliers (Area and DAPI staining)
+get_outliers = function(x){
+   which(x > quantile(x)[4] + 1.5*IQR(x) | x < quantile(x)[2] - 1.5*IQR(x))
+}
+
+outliers_C2 <- get_outliers(df$C2)
+outliers_Area <- get_outliers(df$Area)
+
+df2 <- df[c(-outliers_C2, -outliers_Area),]  # df2 is the data frame with outlier removed.
+```
+
+# Analyze the relevant samples (For this experiment, sample 1-10.)
+```{r}
+
+# Look at DAPI vs EdU data for each experiments. Sample 1-10
+
+M <- c("sample_1", "sample_2", "sample_3","sample_4","sample_5",
+       "sample_6","sample_7","sample_8","sample_9","sample_10")
+
+group1 <- df2 %>% filter(Experiments %in% M) 
+group1$Experiments <- ordered(group1$Experiments, 
+                            levels = c("sample_1", "sample_2", "sample_3","sample_4",
+                                       "sample_5","sample_6","sample_7","sample_8",
+                                              "sample_9","sample_10"))
+
+levels(group1$Experiments) <-c("Control", "TAK931", "RO3306","CVT313","LY2603618",
+                               "TAK931-LY2603618", "RO3306-LY2603618",
+                               "CVT313-LY2603618", "TAK931-RO3306","TAK931-CVT313" )
+                               
+```
+
+# Normalize the DAPI quntification by using the highest density in the density plot as 2N.
+
+```{r}
+
+group2 <- group1 %>% group_by(Experiments, Image) 
+
+each_image <- group_split(group2) # Split data frame to each image as a list.
+
+# Define function for identifying the G1 as a peak.
+peak.fun <- function(data) {
+    peak <- density(data$C2)$x[which.max(density(data$C2)$y)]
+    return(peak) 
+    }
+
+peak.fun(group2)  # peak of all the samples combind.
+    
+N <- lapply(each_image, peak.fun)    # list of peak values
+
+each_new <- mapply(cbind, each_image, "2N" = N, SIMPLIFY = F) # add a column containing peak values
+
+df_f <- do.call("rbind", each_new) 
+df_f <- df_f %>% mutate(DAPI = 2 *C2/`2N`) #Normalized file
+
+```
+
+
+```{r}
+
+# DAPI vs EdU
+p1 <- df_f %>% 
+    ggplot(aes(x = DAPI, y = C0)) + scale_x_continuous(limits = c(1, 5)) +
+    geom_point(size = 0.2) + scale_y_log10() +
+    theme_minimal() + labs(x = "DAPI", y = "EdU") +
+    theme(axis.text.x=element_blank()) 
+
+p1 + facet_wrap(~Experiments,nrow = 3)
+p1
+
+# Look at G1 and G2 cells.
+N <- df_f %>% filter(DAPI > 1.8 & DAPI < 2.2)
+plot(density(N$C0))
+Npeak <- density(N$C0)$x[which.max(density(N$C0)$y)] 
+
+N2 <- df_f %>% filter(DAPI > 3.8 & DAPI < 4.2)
+plot(density(N2$C0))
+N2peak <- density(N2$C0)$x[which.max(density(N2$C0)$y)] 
+
+# add line to the plot
+p2 <- df_f %>% 
+    ggplot(aes(x = DAPI, y = C0)) + scale_x_continuous(limits = c(1, 5)) +
+    geom_point(size = 0.2) + scale_y_continuous(limits = c(100000, 4000000))+
+    theme_minimal() + labs(x = "DAPI", y = "EdU") +
+    theme(axis.text.x=element_blank()) 
+p2 + geom_abline(slope = 350000, intercept = 800000)
+
+# Select G1 and S-phase cells and add the information in the data.
+df_f <- df_f %>% mutate(Phase = case_when(C0 > DAPI * 350000 + 800000 ~ "S", 
+                                          C0 <= DAPI * 350000 + 800000 & 
+                                              DAPI < 2.5 & DAPI > 1.5 ~ "G1",
+                                          C0 <= DAPI * 350000 + 800000 & 
+                                              DAPI > 3  ~ "G2", TRUE ~ "other"))
+
+df_f %>% group_by(Phase) %>% summarize(n=n())
+
+df_f$Phase <- factor(df_f$Phase, levels = c("G1", "S", "G2", "other"))
+
+write_csv(df_f, file.path(directory,"../Analysis/Normalized_Results.csv"))
+```
