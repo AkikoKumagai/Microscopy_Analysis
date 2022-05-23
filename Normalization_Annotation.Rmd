@@ -11,7 +11,6 @@ knitr::opts_chunk$set(echo = TRUE)
 
 ```{r}
 library(tidyverse)
-library(dabestr)
 library(here)
 
 # Choose directory from session menu
@@ -85,9 +84,10 @@ get_outliers = function(x){
 }
 
 outliers_C2 <- get_outliers(df$C2)
-outliers_Area <- get_outliers(df$Area)
+outliers_Area <- get_outliers(df$Area) 
 
-df2 <- df[c(-outliers_C2, -outliers_Area),]  # df2 is the data frame with outlier removed.
+df2 <- df[c(-outliers_C2, -outliers_Area),] 
+# df2 is the data frame with outlier removed.
 ```
 
 # Analyze the relevant samples (For this experiment, sample 1-10.)
