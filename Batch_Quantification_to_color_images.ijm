@@ -2,6 +2,7 @@
 
 //Make a input folder that contains image files only. Make output folder containing a folder called "images" inside. 
 
+
 Dialog.create("Information");
 Dialog.setInsets(0, 0, 0);
 Dialog.addMessage("Choose input folder");
@@ -16,6 +17,7 @@ Dialog.addMessage("Output folder needs another folder named 'images' inside");
 Dialog.show();
 
 output = getDirectory("/Volumes/Expansion/"); //assign output folder
+
 
 list = getFileList(input); //get list of files
 
