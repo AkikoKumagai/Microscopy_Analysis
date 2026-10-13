@@ -156,7 +156,7 @@ Dialog.setInsets(0, 0, 0);
 Dialog.addMessage("Choose input folder");
 Dialog.show();
 
-input = getDirectory("/Volumes/Expansion/"); //assign input folder
+input = getDirectory("Choose input folder"); //assign input folder
 
 quantified = File.getParent(input) + File.separator + "Quantified" + File.separator;
 File.makeDirectory(quantified);  //This makes a folder called "quantified" in input folder.
