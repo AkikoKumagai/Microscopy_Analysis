@@ -149,6 +149,12 @@
 // Quantitative values are obtained from original image intensities
 // and are not influenced by display brightness/contrast settings.
 //
+// For 3-channel images where C=2 is DAPI, the main changes are:
+// Remove all references to C=3.
+// Use C=2 for StarDist segmentation and background mask generation.
+// Measure only C=2, C=1, and C=0.
+// Update the RGB merge command for three channels.
+//
 //=====================================================================
 
 Dialog.create("Information");
