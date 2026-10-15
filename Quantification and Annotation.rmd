@@ -1,0 +1,235 @@
+---
+title: "Quantification and Annotation of data from Fiji"
+output: html_notebook
+editor_options: 
+  chunk_output_type: inline
+---
+
+This is an R Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Cmd+Shift+Enter*. 
+
+Input files are output from Macro "Batch Image Quantification Macro for ImageJ/Fiji.ijm".
+You have csv files in Results folder and background data in Background_results folder.
+
+If you use this for three channel images, remove line contanining C3 and replace C3_b with C2_b for normalization with DAPI in second chunk.
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set()
+```
+
+```{r}
+# Open the project folder in RStudio before running. 
+
+required_packages <- c("tidyverse","ggbeeswarm","ggsci")
+missing <- required_packages[!sapply(required_packages, requireNamespace, quietly = TRUE)]
+if(length(missing) > 0){stop(paste("Please install:", paste(missing, collapse=", ")))}
+
+directory <- rstudioapi::selectDirectory() #Select "Quantified" folder in Fiji output.
+
+analysis_dir <- file.path(directory, "Analysis")
+
+dir.create(analysis_dir, showWarnings = FALSE, recursive = TRUE)
+
+# make list of names for each file.
+dataNames <- list.files(file.path(directory, "Results"), pattern = "\\.csv$") 
+
+# read the csv files as a list.
+if(length(dataNames) == 0){
+    stop("No csv files found in Results folder.")
+}
+dat_list <- lapply(file.path(directory,  "Results", dataNames), read_csv)
+
+names(dat_list) = c(dataNames) # Put names for each item in the list.
+
+all_data = dplyr::bind_rows(dat_list, .id = "Image") # combine the data.
+
+all_data <- all_data %>% separate(Label, c("Label", "ROI"), ":") %>%
+    separate(Image, c("Image"), "_Results.csv")
+
+all_data$Label[all_data$Label == "SUM - C=3.tif"] <- "C3"
+all_data$Label[all_data$Label == "SUM - C=2.tif"] <- "C2"
+all_data$Label[all_data$Label == "SUM - C=1.tif"] <- "C1"
+all_data$Label[all_data$Label == "SUM - C=0.tif"] <- "C0"
+
+all_data <- all_data %>% select(Image, ROI, Label, Area, IntDen)
+
+all_data_wide <- all_data %>% 
+    pivot_wider(names_from = Label, values_from = IntDen) %>%
+    filter(Area > 50)# Make wide data.
+
+all_data_wide <- all_data_wide %>% separate(Image, c("Experiments", "Image"), "-")
+#all_data_wide$Image[is.na(all_data_wide$Image)] <- "01"
+
+data <- all_data_wide %>% group_by(Experiments) 
+
+# get background data for each image.
+dataNames_background <- list.files(file.path(directory, "Background/Background_Results"),
+                                             pattern = "\\.csv$",  full.names = TRUE)
+
+if(length(dataNames_background) == 0){
+    stop("No background csv files found.")
+}
+# read the csv files for the background as a list.
+dat_list_background <- lapply(dataNames_background, read_csv) 
+
+background_data = bind_rows(dat_list_background, .id = "Sample")
+
+background_data <- background_data %>% separate(Label, c("Exp", "Label"), " - ") %>% 
+    separate(Exp, c("Image"), " background") %>% separate(Label, c("Label"), ".tif")
+
+b_data <- background_data %>% select(Image, Label, Mean) 
+
+b_data$Label[b_data$Label == "C=3"] <- "C3b"
+b_data$Label[b_data$Label == "C=2"] <- "C2b"
+b_data$Label[b_data$Label == "C=1"] <- "C1b"
+b_data$Label[b_data$Label == "C=0"] <- "C0b"
+
+b_data_wide <- b_data %>% pivot_wider(names_from = Label, values_from = Mean) %>% 
+    separate(Image, c("Experiments", "Image"), "-") # Values are mean values per pixel. 
+
+# combine two files.
+c_data <- data %>% left_join(b_data_wide, by = c("Experiments", "Image")) %>%
+    mutate(C3_b = C3 - C3b*Area) %>%
+    mutate(C2_b = C2 - C2b*Area) %>%
+    mutate(C1_b = C1 - C1b*Area) %>%
+    mutate(C0_b = C0 - C0b*Area) %>% 
+    mutate_if(is.numeric, round, 2) %>%
+    select(Experiments, Image, ROI, Area, C3_b, C2_b, C1_b, C0_b)
+
+df_tally <- c_data %>% group_by(Experiments) %>% summarize(n=n())       
+df_tally # The numbers of nuclei counted for each experiment. 
+
+write_csv(c_data, file.path(directory,"Analysis/Results.csv"))
+```
+
+# Normalize the DAPI quntification by using the highest density in the density plot as 2C.
+# This program assumes the highest peak is 2C DNA content. Use this normalization only for asymchronously growing cells or G1/S arrested cells.
+
+```{r}
+# Assume C3 is DAPI.
+
+df <- read_csv(file.path(directory,"Analysis/Results.csv"))
+#histogram
+hist(df$C3_b, breaks = 400) 
+ggplot(df, aes(x=C3_b)) + geom_histogram(bins = 400) + facet_grid(vars(Experiments), vars(Image))
+
+# Get median values of C3_b from each image. 
+medianC3_b <- df %>% select(Experiments, Image, C3_b) %>% group_by(Experiments, Image) %>% 
+    summarise(across(C3_b, median, na.rm=TRUE))
+colnames(medianC3_b)[3] <- "medianC3_b"
+
+df <- df %>% left_join(medianC3_b, by = c("Experiments", "Image")) 
+df_sub <- df %>% filter(C3_b < medianC3_b) # Select nucleus whose DAPI values are smaller than median value.
+
+
+subgroup <- df_sub %>% group_by(Experiments, Image) 
+ 
+each_image_sub <- group_split(subgroup) # Split data frame to each image as a list.
+
+# Define function for identifying 2C as a peak.
+peak.fun <- function(data) {
+    peak <- density(data$C3_b)$x[which.max(density(data$C3_b)$y)]
+    return(peak) 
+    }
+
+peak.fun(subgroup)  # peak of all the samples combind.
+
+N <- lapply(each_image_sub, peak.fun)    # list of peak values
+
+each_image <- df %>% group_by(Experiments, Image) %>% group_split()
+
+each_new <- mapply(cbind, each_image, "2C" = N, SIMPLIFY = F) # add a column containing the peak values "2C" for each image. 
+
+df_new <- do.call("rbind", each_new) 
+df_new <- df_new %>% mutate(DAPI = 2*C3_b/`2C`) %>% 
+    mutate(X1 = C2_b/DAPI) %>%
+    mutate(X2 = C1_b/DAPI) %>%
+    mutate(EdU = C0_b/DAPI)   #Normalized file
+
+hist(df_new$DAPI, breaks = 400) 
+
+ggplot(df_new, aes(x=DAPI)) + geom_histogram(bins = 400) + facet_grid(vars(Experiments), vars(Image))
+```
+
+
+##User input is required. This line distinguishes EdU staining positive and negative. Change the number if it is not satisfactory.
+```{r}
+
+# USER INPUT
+EDU_THRESHOLD <- 2200
+
+# Assign cell cycle stages.
+
+hist(df_new$DAPI, breaks = 800)
+
+# Remove outliers (DAPI staining)
+df_g <- df_new %>% filter(DAPI>1.2 & DAPI < 5) 
+
+# DAPI vs EdU
+p1 <- df_g %>% 
+    ggplot(aes(x = DAPI, y = EdU)) + 
+    scale_x_continuous(limits = c(1.5, 4.5)) +
+    geom_point(size = 0.5) + scale_y_log10() +
+    theme_minimal() + labs(x = "DAPI", y = "EdU") +
+    theme(axis.text.x=element_blank()) 
+
+p1
+p1 + facet_wrap( ~Experiments, nrow = 3)
+
+ggplot(df_g, aes(log10(EdU + 1))) +
+    geom_density(fill = "lightblue")
+
+
+p2 <- df_g %>% 
+    ggplot(aes(x = DAPI, y = EdU)) + 
+    scale_x_continuous(limits = c(1, 5)) +
+    geom_point(size = 0.2) + scale_y_log10(limits = c(20, 30000))+
+    theme_minimal() + labs(x = "DAPI", y = "EdU") + 
+    theme(axis.text.x=element_blank()) + geom_hline(yintercept = EDU_THRESHOLD, color = "red")
+
+p2 
+
+# Select G1 and S-phase cells and add the information in the data.
+df_g <- df_g %>% 
+    mutate(Phase = case_when(EdU > EDU_THRESHOLD ~ "S", 
+                             EdU <= EDU_THRESHOLD & DAPI < 2.5 & DAPI > 1.5 ~ "G1",
+                             EdU <= EDU_THRESHOLD & DAPI > 3  ~ "G2", TRUE ~ "other"))
+
+df_g$Phase <- factor(df_g$Phase, levels = c("G1", "S", "G2", "other"))
+
+p3 <- df_g %>% 
+    ggplot(aes(x = DAPI, y = EdU, color = Phase)) + 
+    scale_x_continuous(limits = c(1.5, 4.5)) +
+    geom_point(size = 0.2) + scale_y_log10(limits = c(300, 50000)) +
+    theme_minimal() + labs(x = "DAPI", y = "EdU") +
+    theme(axis.text.x=element_blank()) +
+    scale_color_igv()
+
+p3 + facet_wrap( ~Experiments, nrow = 1)
+
+# Calculate the percentage of S-phase cells.
+group_cols <- c("Experiments", "Phase")
+
+df_g_tally <- df_g %>% group_by(across(all_of(group_cols))) %>% summarize(n=n())
+df_g_tally2 <- df_g %>% group_by(Experiments) %>% summarize(n=n())
+
+df_summary <- df_g_tally %>% left_join(df_g_tally2, by = "Experiments") %>% 
+    mutate(Percentage = 100*n.x/n.y)
+df_summary
+
+write_csv(df_g, file.path(directory,"Analysis/Normalized_Results.csv"))
+
+ggsave(
+    file.path(directory,
+              "Analysis",
+              "Annotated_CellCycle.pdf"),
+    p3 + facet_wrap( ~Experiments, nrow = 1),
+    width = 8,
+    height = 6
+)
+```
+
+
